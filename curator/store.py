@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,22 @@ log = logging.getLogger("docent.curator")
 
 DEFAULT_CATALOG_URL = "https://fjwillemsen.com/frame-of-mind"
 DEFAULT_CHANGE_TIME = "07:00"
+
+_CHANGE_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")  # HH:MM only; an offset or seconds would make the clock comparison fail
+
+# Settings that must be true or false, and settings made of named entries.
+_BOOLEANS = (
+    "season_mode",
+    "weather_mode",
+    "allow_nudity",
+    "allow_violence",
+    "allow_religious",
+    "allow_mythology",
+    "occasion_nudity",
+    "occasion_violence",
+    "occasion_religious",
+)
+_TABLES = ("seasons", "weather", "occasions", "subjects")
 
 # Settings for one choice only (an automation narrows a single pick); never stored.
 _TRANSIENT = ("palette_only", "only_subjects")
@@ -62,7 +79,10 @@ class Config:
         values = dataclasses.asdict(base) | dict(data)
         for name in ("latitude", "longitude", "freezing_c", "hot_c"):
             if values[name] is not None:
-                values[name] = float(values[name])
+                try:
+                    values[name] = float(values[name])
+                except (ValueError, TypeError) as err:
+                    raise ValueError(f"{name} must be a number") from err
         if values["country"]:
             values["country"] = str(values["country"]).upper()
         return cls(**values)
@@ -74,13 +94,11 @@ class Config:
             raise ValueError("latitude must be between -90 and 90")
         if self.longitude is not None and not -180 <= self.longitude <= 180:
             raise ValueError("longitude must be between -180 and 180")
-        try:
-            dt.time.fromisoformat(self.change_time)
-        except ValueError as err:
-            raise ValueError("change_time must look like 07:00") from err
-        if self.matte_style not in MATTE_STYLES:
+        if not isinstance(self.change_time, str) or not _CHANGE_TIME.fullmatch(self.change_time):
+            raise ValueError("change_time must look like 07:00")
+        if not isinstance(self.matte_style, str) or self.matte_style not in MATTE_STYLES:
             raise ValueError(f"matte_style must be one of {', '.join(MATTE_STYLES)}")
-        if self.matte_color not in MATTE_COLORS:
+        if not isinstance(self.matte_color, str) or self.matte_color not in MATTE_COLORS:
             raise ValueError(f"matte_color must be one of {', '.join(MATTE_COLORS)}")
 
 
@@ -119,6 +137,12 @@ def settings_from_dict(data: Mapping[str, Any]) -> Settings:
     changes: dict[str, Any] = {}
     for name in known & set(data):
         value = data[name]
+        if name in _TABLES and not isinstance(value, dict):
+            raise ValueError(f"{name} must be an object")
+        if name in _BOOLEANS and not isinstance(value, bool):
+            raise ValueError(f"{name} must be true or false")
+        if name == "repeat_days" and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+            raise ValueError("repeat_days must be a whole number of at least 1")
         if name in ("seasons", "weather"):
             keys = SEASONS if name == "seasons" else WEATHER_TYPES
             current = getattr(base, name)
@@ -175,6 +199,9 @@ class Store:
         defaults = Settings(occasions=Settings.occasion_defaults(base.country))
         raw = _read(self.settings_file)
         if raw is None:
+            if not _CHANGE_TIME.fullmatch(base.change_time):
+                log.error("Ignoring CURATOR_CHANGE_TIME %r, it must look like 07:00", base.change_time)
+                base = dataclasses.replace(base, change_time=DEFAULT_CHANGE_TIME)
             return base, defaults
         try:
             config = Config.from_dict(raw.get("config") or {}, base=base)

@@ -3,7 +3,7 @@
 import pytest
 
 from curator.selection import Palette, Preference, Settings
-from curator.store import Config, State, Store
+from curator.store import DEFAULT_CHANGE_TIME, Config, State, Store, settings_from_dict
 
 
 def test_a_new_install_gets_its_countrys_occasions(tmp_path, monkeypatch):
@@ -103,3 +103,52 @@ def test_config_rejects_invalid_values(changes):
 def test_config_rejects_unknown_keys():
     with pytest.raises(ValueError, match="unknown"):
         Config.from_dict({"colour_of_the_sky": "blue"}, base=Config())
+
+
+@pytest.mark.parametrize("value", ["07:00+01:00", "07", "7am", "24:00", "07:60", "7:00", "07:00:00"])
+def test_change_time_must_be_hours_and_minutes(value):
+    with pytest.raises(ValueError):
+        Config.from_dict({"change_time": value}, base=Config()).validate()
+
+
+def test_an_invalid_change_time_in_the_environment_falls_back_to_the_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("CURATOR_CHANGE_TIME", "07:00+01:00")
+    monkeypatch.setenv("CURATOR_COUNTRY", "nl")
+    config, _ = Store(tmp_path).load_settings()
+    assert config.change_time == DEFAULT_CHANGE_TIME
+    assert config.country == "NL"  # the other values stay
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"repeat_days": "abc"},
+        {"repeat_days": True},
+        {"repeat_days": 0},
+        {"season_mode": "yes"},
+        {"allow_nudity": 1},
+        {"seasons": ["winter"]},
+        {"subjects": "nature"},
+    ],
+)
+def test_settings_reject_values_of_the_wrong_type(rules):
+    with pytest.raises(ValueError):
+        settings_from_dict(rules)
+
+
+@pytest.mark.parametrize("config", [{"latitude": [1], "longitude": 0}, {"latitude": "north", "longitude": 0}, {"change_time": 7}, {"matte_style": 3}])
+def test_config_values_of_the_wrong_type_are_value_errors(config):
+    with pytest.raises(ValueError):
+        Config.from_dict(config, base=Config()).validate()
+
+
+@pytest.mark.parametrize("config", [{"latitude": [1], "longitude": 0}, {"change_time": 7}])
+async def test_nothing_is_persisted_when_a_setting_has_the_wrong_type(make_curator, tmp_path, config):
+    from curator_helpers import RecordingTv
+
+    curator = make_curator(RecordingTv())
+    with pytest.raises(ValueError):
+        await curator.update_settings(config=config)
+    with pytest.raises(ValueError):
+        await curator.update_settings(rules={"repeat_days": "abc"})
+    assert not (tmp_path / "data" / "curator_settings.json").exists()

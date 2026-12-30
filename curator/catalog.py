@@ -13,9 +13,12 @@ from typing import Any
 
 import httpx
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = logging.getLogger("docent.curator")
 
 TIMEOUT = 120.0
+ATTEMPTS = 3  # tries per web request; the catalogue host sometimes drops a connection
+RETRY_PAUSE = 0.5  # seconds between tries
+RETRYABLE_STATUS = (502, 503, 504)
 
 # What catalogue entries must look like before any of their values names a file on disk, as in
 # catalog/schema/artwork.schema.json. The catalogue host is not trusted to keep to that schema.
@@ -83,13 +86,21 @@ class CatalogSource:
             except OSError as err:
                 raise CatalogError(f"cannot read {path}: {err}") from err
         url = f"{self._location}/{name}"
-        try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as http:
-                response = await http.get(url)
-                response.raise_for_status()
-                return response.content
-        except httpx.HTTPError as err:
-            raise CatalogError(f"cannot fetch {url}: {err}") from err
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as http:
+                    response = await http.get(url)
+                    response.raise_for_status()
+                    return response.content
+            except httpx.HTTPError as err:
+                transient = isinstance(err, httpx.TransportError) or (
+                    isinstance(err, httpx.HTTPStatusError) and err.response.status_code in RETRYABLE_STATUS
+                )
+                if not transient or attempt == ATTEMPTS:
+                    raise CatalogError(f"cannot fetch {url}: {err}") from err
+                _LOGGER.warning("Fetching %s failed (attempt %d of %d): %s", url, attempt, ATTEMPTS, err)
+                await asyncio.sleep(RETRY_PAUSE)
+        raise AssertionError("unreachable")
 
     async def load(self, cache: Path | None = None) -> list[Artwork]:
         """Read the works. With ``cache``, a good ``catalog.json`` is kept there and used when the source fails."""
@@ -112,6 +123,8 @@ class CatalogSource:
             data = json.loads(raw)
         except ValueError as err:
             raise CatalogError(f"catalog.json is not valid JSON: {err}") from err
+        if not isinstance(data, dict):
+            raise CatalogError("catalog.json is not a JSON object")
         if data.get("schema_version") != 1:
             raise CatalogError(f"unsupported catalogue version {data.get('schema_version')!r}")
         works = []
@@ -121,6 +134,8 @@ class CatalogSource:
                 _LOGGER.warning("Leaving out a catalogue entry: %s", problem)
                 continue
             works.append(Artwork(item))
+        if not works:
+            raise CatalogError("the catalogue has no usable works")
         return works
 
     async def fetch_image(self, artwork: Artwork, target: Path) -> Path:
@@ -156,6 +171,16 @@ def unsafe(entry: Any) -> str | None:
     file = image.get("file")
     if not isinstance(file, str) or not FILE.fullmatch(file):
         return f"{work_id} has an invalid image file name {file!r}"
+    title = entry.get("title")
+    if not isinstance(title, str) or not title:
+        return f"{work_id} has no title"
+    artist = entry.get("artist")
+    name = artist.get("name") if isinstance(artist, dict) else None
+    if not isinstance(name, str) or not name:
+        return f"{work_id} has no artist name"
+    for key in ("tags", "content", "colors"):
+        if entry.get(key) is not None and not isinstance(entry[key], dict):
+            return f"{work_id} has an invalid {key} section"
     digest = image.get("sha256")
     if digest is not None and not (isinstance(digest, str) and SHA256.fullmatch(digest)):
         return f"{work_id} has an invalid image checksum"

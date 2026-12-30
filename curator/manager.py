@@ -13,14 +13,13 @@ from typing import Any
 from curator.catalog import Artwork, CatalogError, CatalogSource
 from curator.matte import matte_id
 from curator.selection import (
-    Settings,
     Work,
     candidates,
     choose,
     everyday_count,
     season_for,
 )
-from curator.store import Config, State, Store, settings_from_dict, settings_to_dict
+from curator.store import Config, Store, settings_from_dict, settings_to_dict
 from curator.tv import Tv, TvError
 from curator.weather import WeatherError
 
@@ -199,7 +198,12 @@ class Curator:
             await self.refresh_catalog()
         except CuratorError as err:
             log.warning("Keeping the catalogue we have: %s", err)
-        await self.next()
+        try:
+            await self.next()
+        except CuratorError as err:
+            self.state.last_error = str(err)
+            self._save_state()
+            raise
 
     # ----- showing --------------------------------------------------------------
 

@@ -371,3 +371,39 @@ async def test_settings_are_saved_before_they_are_applied(make_curator, monkeypa
     with pytest.raises(OSError):
         await curator.update_settings(config={"matte_style": "modern"})
     assert curator.config.matte_style == old_style
+
+
+async def test_a_daily_change_that_finds_no_allowed_work_records_the_error(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    for work_id in ("wave", "skaters", "snowfield", "harbour", "poppies", "bathers"):
+        await curator.hide(work_id)
+    with pytest.raises(CuratorError) as err:
+        await curator.daily_change()
+    assert err.value.status == 409
+    assert curator.status()["last_error"] == "No artwork is allowed by the current settings"
+    assert Store(curator.store.state_file.parent).load_state().last_error == curator.status()["last_error"]
+
+
+async def test_a_daily_change_with_no_catalogue_records_the_error(tmp_path):
+    from curator_helpers import no_forecast
+
+    curator = Curator(
+        data_dir=tmp_path / "data",
+        tv=RecordingTv(),
+        forecast=no_forecast,
+        now=lambda: NOW,
+        make_source=lambda url: CatalogSource(str(tmp_path / "missing")),
+    )
+    with pytest.raises(CuratorError) as err:
+        await curator.daily_change()
+    assert err.value.status == 503
+    assert "catalogue" in curator.status()["last_error"]
+
+
+async def test_a_successful_daily_change_clears_the_error(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    curator.state.last_error = "earlier trouble"
+    await curator.daily_change()
+    assert curator.status()["last_error"] is None

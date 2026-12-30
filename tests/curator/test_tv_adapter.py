@@ -1,5 +1,7 @@
 # ABOUTME: Tests for the server.py adapter that puts the curator's pictures on the TV through Docent's TV layer.
 # ABOUTME: Also checks that the curator routes answer 503 while the curator is not running.
+import asyncio
+
 import pytest
 from samsungtvws.exceptions import ConnectionFailure, ResponseError
 
@@ -66,3 +68,48 @@ async def test_the_routes_answer_503_when_the_curator_is_not_running(client, mon
     response = await client.get("/api/curator/status")
     assert response.status_code == 503
     assert "DOCENT_TV_IP" in response.json()["detail"]
+
+
+async def test_select_records_the_current_picture(mock_tv):
+    await server._CuratorTv().select("MY_F0001")
+    assert server._current_id_cache == "MY_F0001"
+
+
+async def test_upload_invalidates_the_art_cache(mock_tv, monkeypatch):
+    mock_tv.upload.return_value = "MY_F0001"
+    monkeypatch.setattr(server, "_art_cache", [{"x": 1}])
+    await server._CuratorTv().upload(b"jpeg-bytes", "none")
+    assert server._art_cache is None
+
+
+async def test_delete_invalidates_the_art_cache_and_removes_the_thumbnail(mock_tv, monkeypatch, tmp_path):
+    thumbs = tmp_path / "thumbs"
+    thumbs.mkdir()
+    thumb = thumbs / "MY_F0001.jpg"
+    thumb.write_bytes(b"x")
+    monkeypatch.setattr(server, "THUMB_DIR", thumbs)
+    monkeypatch.setattr(server, "_art_cache", [{"x": 1}])
+    await server._CuratorTv().delete(["MY_F0001"])
+    assert server._art_cache is None
+    assert not thumb.exists()
+
+
+async def test_change_matte_on_an_unreachable_tv_is_a_tv_error(mock_tv):
+    mock_tv.change_matte.side_effect = ConnectionFailure("off")
+    with pytest.raises(TvError):
+        await server._CuratorTv().change_matte("MY_F0001", "none")
+
+
+async def test_delete_on_an_unreachable_tv_is_a_tv_error(mock_tv):
+    mock_tv.delete_list.side_effect = ConnectionFailure("off")
+    with pytest.raises(TvError):
+        await server._CuratorTv().delete(["MY_F0001"])
+
+
+async def test_upload_that_times_out_is_a_tv_error(mock_tv, monkeypatch):
+    async def timed_out(job, timeout):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(server, "_await_tv_job", timed_out)
+    with pytest.raises(TvError):
+        await server._CuratorTv().upload(b"jpeg-bytes", "none")

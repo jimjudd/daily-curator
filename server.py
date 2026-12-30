@@ -4536,6 +4536,7 @@ async def _curator_forecast(config):
 _curator: Curator | None = None
 _scheduler: Scheduler | None = None
 _scheduler_task: asyncio.Task | None = None
+_background_tasks: set[asyncio.Task] = set()
 
 
 def _get_curator() -> Curator:
@@ -4544,25 +4545,42 @@ def _get_curator() -> Curator:
     return _curator
 
 
-async def _start_curator() -> None:
-    global _curator, _scheduler, _scheduler_task
-    if not TV_IP:
-        return
-    _curator = Curator(data_dir=DATA_DIR, tv=_CuratorTv(), forecast=_curator_forecast, now=datetime.now)
+async def _load_curator_catalog() -> None:
+    # A curator problem must never stop Docent, so any failure is logged and swallowed.
     try:
         await _curator.refresh_catalog()
     except CuratorError as e:
         log.warning("Daily Curator: %s (it will try again at the next change)", e)
-    _scheduler = Scheduler(_curator.daily_change, change_time=_curator.change_time, now=datetime.now)
-    _scheduler_task = asyncio.create_task(_scheduler.run())
-    log.info("Daily Curator: daily change at %s", _curator.config.change_time)
+    except Exception:
+        log.exception("Daily Curator: the catalogue could not be loaded")
+
+
+async def _start_curator() -> None:
+    global _curator, _scheduler, _scheduler_task
+    if not TV_IP:
+        return
+    try:
+        curator = Curator(data_dir=DATA_DIR, tv=_CuratorTv(), forecast=_curator_forecast, now=datetime.now)
+        scheduler = Scheduler(curator.daily_change, change_time=curator.change_time, now=datetime.now)
+    except Exception:  # A curator problem must never stop Docent.
+        log.exception("Daily Curator could not start; Docent will run without it")
+        return
+    _curator, _scheduler = curator, scheduler
+    # Loaded in the background so a slow catalogue host cannot delay startup.
+    _background_tasks.add(task := asyncio.create_task(_load_curator_catalog()))
+    task.add_done_callback(_background_tasks.discard)
+    _scheduler_task = asyncio.create_task(scheduler.run())
+    log.info("Daily Curator: daily change at %s", curator.config.change_time)
 
 
 async def _stop_curator() -> None:
-    if _scheduler_task is not None:
-        _scheduler_task.cancel()
+    global _curator, _scheduler, _scheduler_task
+    task, _scheduler_task = _scheduler_task, None
+    _curator = _scheduler = None
+    if task is not None:
+        task.cancel()
         try:
-            await _scheduler_task
+            await task
         except asyncio.CancelledError:
             pass
 

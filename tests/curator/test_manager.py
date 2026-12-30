@@ -8,6 +8,7 @@ from curator_helpers import NOW, RecordingTv
 
 from curator.catalog import CatalogSource
 from curator.manager import Curator, CuratorError
+from curator.store import Store
 from curator.weather import WeatherError
 
 
@@ -333,3 +334,40 @@ async def test_cache_pruning_keeps_the_work_on_screen(make_curator, monkeypatch,
     await curator.show("wave")
     await curator.show("harbour")
     assert (tmp_path / "data" / "catalog" / "images" / "harbour.jpg").exists()
+
+
+async def test_a_hidden_work_is_refused_when_chosen_by_the_rules(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    await curator.hide("harbour")
+    with pytest.raises(CuratorError) as err:
+        await curator.show("harbour", manual=False, reason="x")
+    assert err.value.status == 409
+    assert tv.uploads == []
+    assert tv.selected == []
+
+
+async def test_a_fresh_upload_is_saved_before_it_is_selected(make_curator, tmp_path):
+    class SelectFails(RecordingTv):
+        async def select(self, content_id):
+            raise RuntimeError("the process was interrupted")  # nothing in the curator handles this
+
+    curator = make_curator(SelectFails())
+    await curator.refresh_catalog()
+    with pytest.raises(RuntimeError):
+        await curator.show("harbour")
+    assert Store(tmp_path / "data").load_state().uploads == {"harbour": "MY_F0001"}
+
+
+async def test_settings_are_saved_before_they_are_applied(make_curator, monkeypatch):
+    curator = make_curator(RecordingTv())
+    old_style = curator.config.matte_style
+
+    def broken(config, settings):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(curator.store, "save_settings", broken)
+    with pytest.raises(OSError):
+        await curator.update_settings(config={"matte_style": "modern"})
+    assert curator.config.matte_style == old_style

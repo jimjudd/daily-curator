@@ -133,11 +133,17 @@ Rough monthly example with Sonnet 5: upload 20 images (~4c), daily Atmosphere fo
 
 Docent can change the art on your Frame by itself every day, using the rules of the [Frame of Mind](https://github.com/fjwillemsen/ha_frame_of_mind) Home Assistant integration: a public-domain painting from its catalogue, chosen for the season, the weather forecast and the occasion. A work is not repeated within 60 days by default (the `repeat_days` rule), unless every work the rules allow was shown more recently than that. It needs `DOCENT_TV_IP` and, for the weather, `CURATOR_LATITUDE` and `CURATOR_LONGITUDE`. Set `TZ` on the container so the daily change happens at your local time.
 
-Settings are saved in `curator_settings.json` and what has been shown in `curator_state.json`, both in the data directory (`/data` in Docker). Pictures the curator uploads appear in your gallery; it keeps the 8 newest on the TV and never deletes anything it did not upload. Changing `CURATOR_CATALOG_URL` needs a restart.
+The change happens at `CURATOR_CHANGE_TIME` (07:00 by default). If Docent starts after that time and nothing has been shown today, it makes the day's change once at startup, unless the rotation is paused. A new install therefore shows its first work at the next change time, or right away if it starts after that time.
+
+When the TV is off or unreachable, a failed change is tried again, up to 4 attempts in all and 30 minutes apart. A retry is skipped if another change was made in the meantime, for example one you chose by hand. Errors that trying again cannot fix, such as "No artwork is allowed by the current settings", are not retried. The last error is in `GET /api/curator/status` as `last_error`.
+
+Without `CURATOR_LATITUDE` and `CURATOR_LONGITUDE` the weather rules are off; the season, occasion and taste rules still apply. `status` shows `location_set` and `weather_active`.
+
+Settings are saved in `curator_settings.json` and what has been shown in `curator_state.json`, both in the data directory (`/data` in Docker). Pictures the curator uploads appear in your gallery; it keeps the 8 newest on the TV and never deletes anything it did not upload. `catalog_url` can only be set with `CURATOR_CATALOG_URL`, not through the settings API. It is read at startup, so changing it needs a restart, and the environment value always wins over anything saved earlier.
 
 | Request | What it does |
 |---|---|
-| `GET /api/curator/status` | The work on screen, why it was chosen, whether the rotation is paused, the last error |
+| `GET /api/curator/status` | The work on screen, why it was chosen, whether the rotation is paused, the last error, `location_set` and `weather_active` |
 | `POST /api/curator/next` | Choose another work now, by the rules (or the one queued in advance) |
 | `POST /api/curator/show` `{"artwork_id": "..."}` | Show a work of your choice |
 | `GET /api/curator/candidates` | The works the next change would choose from, with their chances |
@@ -194,6 +200,12 @@ Copy `.env.example` to `.env` and edit:
 | `DOCENT_PORT` | `8000` | Server port |
 | `DOCENT_LOG_LEVEL` | `INFO` | Log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
 | `DOCENT_DATA_DIR` | project root | Directory for data files (`.tv-token`, caches, JSON config) |
+| `CURATOR_LATITUDE` | *(unset)* | Your latitude, for the weather forecast (Open-Meteo, no key needed). Without it and `CURATOR_LONGITUDE` the weather rules are off. |
+| `CURATOR_LONGITUDE` | *(unset)* | Your longitude, for the weather forecast |
+| `CURATOR_COUNTRY` | *(unset)* | ISO code such as `NL` or `US`; decides which occasions are on by default |
+| `CURATOR_CHANGE_TIME` | `07:00` | Local time of the daily change, in the container's time zone (see `TZ`) |
+| `CURATOR_CATALOG_URL` | `https://fjwillemsen.com/frame-of-mind` | Where the Daily Curator loads its catalogue from. Needs a restart. |
+| `TZ` | *(container default, usually UTC)* | Time zone of the container, for example `Europe/Amsterdam`, so `CURATOR_CHANGE_TIME` is your local time |
 
 ### AI and Sync Configuration
 

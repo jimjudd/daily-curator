@@ -1,7 +1,7 @@
 [project]
 name = "docent"
 version = "2.0.2"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
@@ -26,3 +26,8 @@ docent = "server:main"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning"]
+addopts = "-m 'not tv'"
+markers = [
+    "network: calls a real public web service",
+    "tv: needs a real Samsung Frame TV on the network; run with -m tv",
+]

@@ -1,0 +1,103 @@
+import pytest
+
+from curator.selection import Palette, Preference, Settings
+from curator.store import Config, State, Store
+
+
+def test_a_new_install_gets_its_countrys_occasions(tmp_path, monkeypatch):
+    monkeypatch.setenv("CURATOR_COUNTRY", "nl")
+    config, settings = Store(tmp_path).load_settings()
+    assert config.country == "NL"
+    assert settings.occasions["kings_day"] is True
+    assert settings.occasions["independence_day"] is False
+
+
+def test_environment_variables_give_the_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("CURATOR_LATITUDE", "52.37")
+    monkeypatch.setenv("CURATOR_LONGITUDE", "4.90")
+    monkeypatch.setenv("CURATOR_CHANGE_TIME", "06:30")
+    config, _ = Store(tmp_path).load_settings()
+    assert (config.latitude, config.longitude, config.change_time) == (52.37, 4.90, "06:30")
+
+
+def test_settings_round_trip(tmp_path):
+    store = Store(tmp_path)
+    config, settings = store.load_settings()
+    settings.palette = Palette.WARM
+    settings.seasons["winter"] = Preference.ALWAYS
+    settings.repeat_days = 30
+    settings.subjects["people"] = False
+    config.change_time = "06:30"
+    config.matte_style = "modern"
+    store.save_settings(config, settings)
+
+    config2, settings2 = Store(tmp_path).load_settings()
+    assert settings2.palette is Palette.WARM
+    assert settings2.seasons["winter"] is Preference.ALWAYS
+    assert settings2.seasons["spring"] is Preference.AUTO
+    assert settings2.repeat_days == 30
+    assert settings2.subjects["people"] is False
+    assert config2.change_time == "06:30"
+    assert config2.matte_style == "modern"
+
+
+def test_settings_that_are_only_for_one_choice_are_not_stored(tmp_path):
+    store = Store(tmp_path)
+    config, settings = store.load_settings()
+    settings.palette_only = True
+    settings.only_subjects = frozenset({"nature"})
+    store.save_settings(config, settings)
+    _, loaded = Store(tmp_path).load_settings()
+    assert loaded.palette_only is False
+    assert loaded.only_subjects is None
+
+
+def test_a_corrupt_settings_file_is_backed_up_and_replaced_by_defaults(tmp_path):
+    (tmp_path / "curator_settings.json").write_text("{not json")
+    _, settings = Store(tmp_path).load_settings()
+    assert settings == Settings(occasions=Settings.occasion_defaults(None))
+    assert list(tmp_path.glob("curator_settings.corrupt.*"))
+
+
+def test_a_settings_file_with_a_bad_value_falls_back_to_defaults(tmp_path):
+    (tmp_path / "curator_settings.json").write_text('{"config": {}, "rules": {"palette": "chartreuse"}}')
+    _, settings = Store(tmp_path).load_settings()
+    assert settings.palette is Palette.ANY
+
+
+def test_saving_leaves_no_temporary_file(tmp_path):
+    data_dir = tmp_path / "data"  # Docent's autouse fixture puts a .cache folder in tmp_path itself
+    store = Store(data_dir)
+    store.save_state(State(current="harbour"))
+    assert sorted(p.name for p in data_dir.iterdir()) == ["curator_state.json"]
+
+
+def test_state_round_trip_ignores_unknown_keys(tmp_path):
+    store = Store(tmp_path)
+    store.save_state(State(current="harbour", history={"harbour": "2027-01-15"}, favorites=["wave"]))
+    path = tmp_path / "curator_state.json"
+    path.write_text(path.read_text().replace('"current"', '"from_the_future": 1, "current"'))
+    state = Store(tmp_path).load_state()
+    assert state.current == "harbour"
+    assert state.history == {"harbour": "2027-01-15"}
+    assert state.favorites == ["wave"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"change_time": "7 o'clock"},
+        {"latitude": 95.0, "longitude": 0.0},
+        {"latitude": 10.0},
+        {"matte_style": "bogus"},
+        {"matte_color": "bogus"},
+    ],
+)
+def test_config_rejects_invalid_values(changes):
+    with pytest.raises(ValueError):
+        Config.from_dict(changes, base=Config()).validate()
+
+
+def test_config_rejects_unknown_keys():
+    with pytest.raises(ValueError, match="unknown"):
+        Config.from_dict({"colour_of_the_sky": "blue"}, base=Config())

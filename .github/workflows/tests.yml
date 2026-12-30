@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 is what the Docker image runs; 3.10 is the oldest pyproject allows.
-        python: ["3.13", "3.10"]
+        # 3.13 is what the Docker image runs; 3.11 is the oldest pyproject allows.
+        python: ["3.13", "3.11"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

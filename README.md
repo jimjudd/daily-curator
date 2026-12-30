@@ -2,7 +2,7 @@
 
 Send any image to your Samsung Frame TV with one click.
 
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Docker](https://img.shields.io/badge/docker-supported-blue?logo=docker)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-☕-6f888d?style=flat-square)](https://buymeacoffee.com/danmunz)
@@ -46,7 +46,7 @@ Docent is a local web app that puts art on your TV. Drop an image in, press **Sh
 
 ## Quick Start
 
-**Prerequisites:** A Samsung Frame TV (2016+) on your local network. Python 3.10+ and [uv](https://docs.astral.sh/uv/) are installed automatically if needed.
+**Prerequisites:** A Samsung Frame TV (2016+) on your local network. Python 3.11+ and [uv](https://docs.astral.sh/uv/) are installed automatically if needed.
 
 > **Linux users:** Pillow may need system libraries. On Debian/Ubuntu: `sudo apt install libjpeg-dev zlib1g-dev`
 

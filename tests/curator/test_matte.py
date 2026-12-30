@@ -1,3 +1,5 @@
+# ABOUTME: Tests for matte ids and matching a matte colour to a painting.
+# ABOUTME: They cover valid ids, the fixed colours and the colour matching.
 import pytest
 
 from curator.matte import (

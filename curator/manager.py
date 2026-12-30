@@ -71,7 +71,8 @@ class Curator:
             works = await self._source.load(cache=self._cache / "catalog.json")
         except CatalogError as err:
             raise CuratorError(f"The catalogue could not be loaded: {err}", status=503) from err
-        self.works = {work.id: work for work in works}
+        async with self._lock:
+            self.works = {work.id: work for work in works}
 
     def catalog_list(self) -> list[dict[str, Any]]:
         return sorted(
@@ -175,18 +176,20 @@ class Curator:
         """Choose a work by the rules (or the one queued in advance), show it and return it."""
         if not self.works:
             await self.refresh_catalog()
-        forecast = await self._forecast()
-        queued = self.state.queued
-        if queued in self.works and queued not in self.state.hidden:
+        async with self._lock:
+            forecast = await self._forecast()
+            queued = self.state.queued
+            if queued in self.works and queued not in self.state.hidden:
+                artwork, reason = self.works[queued], "chosen in advance"
+            else:
+                choice = choose(**self._rules(forecast))
+                if choice is None:
+                    raise CuratorError("No artwork is allowed by the current settings", status=409)
+                artwork, reason = self.works[choice.id], choice.reason
+            await self._show_locked(artwork, manual=False, reason=reason)
             self.state.forecast = sorted(forecast)
-            await self.show(queued, manual=False, reason="chosen in advance")
-            return {**self._summary(self.works[queued]), "reason": "chosen in advance"}
-        choice = choose(**self._rules(forecast))
-        if choice is None:
-            raise CuratorError("No artwork is allowed by the current settings", status=409)
-        self.state.forecast = sorted(forecast)
-        await self.show(choice.id, manual=False, reason=choice.reason)
-        return {**self._summary(self.works[choice.id]), "reason": choice.reason}
+            self._save_state()
+            return {**self._summary(artwork), "reason": reason}
 
     async def daily_change(self) -> None:
         """What the scheduler runs: refresh the catalogue, then change the work unless the rotation is paused."""
@@ -203,27 +206,34 @@ class Curator:
     async def show(self, artwork_id: str, *, manual: bool = True, reason: str | None = None) -> None:
         artwork = self._work_or_404(artwork_id)
         async with self._lock:
-            try:
-                await self._display(artwork)
-            except (TvError, CatalogError) as err:
-                self.state.last_error = str(err)
-                self._save_state()
-                log.warning("Could not show %s: %s", artwork.id, err)
-                raise CuratorError(f"Could not show {artwork.title}: {err}") from err
-            today = self._now().date().isoformat()
-            self.state.current = artwork_id
-            self.state.shown_on = today
-            self.state.manual = manual
-            self.state.reason = "chosen by hand" if manual else reason
-            # Keep the history in the order works were shown, so works shown on the same day stay in order.
-            self.state.history.pop(artwork_id, None)
-            self.state.history[artwork_id] = today
-            if artwork_id in self.state.forgotten:
-                self.state.forgotten.remove(artwork_id)
-            if self.state.queued == artwork_id:
-                self.state.queued = None
-            self.state.last_error = None
+            await self._show_locked(artwork, manual=manual, reason=reason)
+
+    async def _show_locked(self, artwork: Artwork, *, manual: bool, reason: str | None) -> None:
+        """Show a work and record it. The caller holds ``self._lock``."""
+        artwork_id = artwork.id
+        if not manual and artwork_id in self.state.hidden:
+            raise CuratorError(f"{artwork.title} is hidden", status=409)
+        try:
+            await self._display(artwork)
+        except (TvError, CatalogError, OSError) as err:
+            self.state.last_error = str(err)
             self._save_state()
+            log.warning("Could not show %s: %s", artwork.id, err)
+            raise CuratorError(f"Could not show {artwork.title}: {err}") from err
+        today = self._now().date().isoformat()
+        self.state.current = artwork_id
+        self.state.shown_on = today
+        self.state.manual = manual
+        self.state.reason = "chosen by hand" if manual else reason
+        # Keep the history in the order works were shown, so works shown on the same day stay in order.
+        self.state.history.pop(artwork_id, None)
+        self.state.history[artwork_id] = today
+        if artwork_id in self.state.forgotten:
+            self.state.forgotten.remove(artwork_id)
+        if self.state.queued == artwork_id:
+            self.state.queued = None
+        self.state.last_error = None
+        self._save_state()
 
     def _matte(self, artwork: Artwork) -> str:
         return matte_id(self.config.matte_style, self.config.matte_color, artwork.data.get("colors"))
@@ -251,8 +261,12 @@ class Curator:
         new_id = await self._tv.upload(image, matte)
         self.state.uploads[artwork.id] = new_id
         self.state.mattes[artwork.id] = matte
+        self._save_state()
         await self._tv.select(new_id)
-        await self._tidy(keep=artwork)
+        try:
+            await self._tidy(keep=artwork)
+        except Exception:
+            log.exception("Cleanup after showing %s failed", artwork.id)
 
     async def _tidy(self, *, keep: Artwork) -> None:
         """Remove our older uploads from the TV and older images from the cache. Never touches other pictures."""
@@ -265,7 +279,7 @@ class Curator:
             try:
                 await self._tv.delete([content_id])
             except TvError as err:
-                log.debug("Could not delete %s from the TV: %s", content_id, err)
+                log.warning("Could not delete %s from the TV: %s", content_id, err)
         await asyncio.to_thread(_prune_cache, self._cache / "images", CACHE_KEEP, keep.file)
 
     # ----- hiding, queueing, pausing --------------------------------------------
@@ -273,13 +287,18 @@ class Curator:
     async def hide(self, artwork_id: str) -> None:
         """Leave a work out from now on; when it is on screen, move on to another."""
         self._work_or_404(artwork_id)
-        if artwork_id not in self.state.hidden:
-            self.state.hidden.append(artwork_id)
-        for starred in (self.state.favorites, self.state.unfavorites):
-            if artwork_id in starred:
-                starred.remove(artwork_id)
-        self._save_state()
-        if self.state.current == artwork_id:
+        # Wait for a change in progress, so the work is not put on screen after it was hidden.
+        async with self._lock:
+            if artwork_id not in self.state.hidden:
+                self.state.hidden.append(artwork_id)
+            for starred in (self.state.favorites, self.state.unfavorites):
+                if artwork_id in starred:
+                    starred.remove(artwork_id)
+            if self.state.queued == artwork_id:
+                self.state.queued = None
+            self._save_state()
+            on_screen = self.state.current == artwork_id
+        if on_screen:
             await self.next()
 
     async def unhide(self, artwork_id: str | None = None) -> None:
@@ -312,7 +331,10 @@ class Curator:
     async def update_settings(
         self, *, config: Mapping[str, Any] | None = None, rules: Mapping[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Apply changes to the config and the rules together, or none of them (``ValueError``)."""
+        """Apply changes to the config and the rules together, or none of them (``ValueError``).
+
+        ``catalog_url`` changes apply after a restart.
+        """
         new_config = Config.from_dict(config or {}, base=self.config)
         new_config.validate()
         merged = settings_to_dict(self.settings)
@@ -325,8 +347,8 @@ class Curator:
             new_settings = settings_from_dict(merged)
         except (TypeError, AttributeError) as err:
             raise ValueError(f"invalid settings: {err}") from err
+        self.store.save_settings(new_config, new_settings)
         self.config, self.settings = new_config, new_settings
-        self.store.save_settings(self.config, self.settings)
         return self.settings_view()
 
     # ----- status -----------------------------------------------------------------

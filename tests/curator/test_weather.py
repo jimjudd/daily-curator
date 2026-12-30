@@ -1,3 +1,5 @@
+# ABOUTME: Tests for the Open-Meteo forecast client.
+# ABOUTME: They cover turning a daily forecast into weather types per date and the error cases.
 import datetime as dt
 
 import pytest

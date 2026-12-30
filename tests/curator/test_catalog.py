@@ -1,3 +1,5 @@
+# ABOUTME: Tests for reading the catalogue and its images from a URL or folder.
+# ABOUTME: They cover validation, checksums, caching and one live fetch of the published catalogue.
 import json
 
 import pytest

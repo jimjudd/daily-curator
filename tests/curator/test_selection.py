@@ -1,3 +1,5 @@
+# ABOUTME: Tests for the ported Frame of Mind selection rules.
+# ABOUTME: They cover candidate pools, weights, seasons, weather, repeats and settings.
 import datetime as dt
 import random
 

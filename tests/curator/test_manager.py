@@ -1,3 +1,6 @@
+# ABOUTME: Tests for the Curator: choosing, showing, hiding, favourites, settings and status.
+# ABOUTME: They run against a real catalogue folder, real JSON files and a recording TV.
+import asyncio
 import datetime as dt
 
 import pytest
@@ -5,6 +8,7 @@ from curator_helpers import NOW, RecordingTv
 
 from curator.catalog import CatalogSource
 from curator.manager import Curator, CuratorError
+from curator.weather import WeatherError
 
 
 async def test_next_shows_a_work_and_remembers_it(make_curator):
@@ -103,8 +107,6 @@ async def test_the_forecast_makes_matching_works_more_likely(make_curator):
 
 
 async def test_a_failing_forecast_drops_the_weather_rule_but_keeps_the_season(make_curator):
-    from curator.weather import WeatherError
-
     async def broken(config):
         raise WeatherError("no signal")
 
@@ -148,6 +150,7 @@ async def test_state_and_settings_survive_a_restart(make_curator, tmp_path):
     again = make_curator(tv)
     assert again.state.current == "harbour"
     assert again.state.favorites == ["harbour"]
+    assert again.state.uploads == curator.state.uploads
     assert again.settings.repeat_days == 30
     assert again.settings.seasons["winter"].value == "always"
 
@@ -207,3 +210,126 @@ async def test_the_status_describes_what_is_on_screen(make_curator):
     assert status["reason"] == "chosen by hand"
     assert status["shown_on"] == dt.date(2027, 1, 15).isoformat()
     assert status["catalogue_size"] == 6
+
+
+async def test_no_allowed_work_is_a_409(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    for work_id in ("wave", "skaters", "snowfield", "harbour", "poppies", "bathers"):
+        await curator.hide(work_id)
+    with pytest.raises(CuratorError) as err:
+        await curator.next()
+    assert err.value.status == 409
+    assert curator.state.current is None
+    assert tv.uploads == []
+
+
+async def test_unhide_allows_a_work_again(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.hide("harbour")
+    await curator.hide("wave")
+    await curator.unhide("harbour")
+    assert curator.state.hidden == ["wave"]
+    await curator.unhide()
+    assert curator.state.hidden == []
+    view = await curator.candidates_view()
+    assert "harbour" in {w["id"] for w in view["works"]}
+
+
+async def test_a_bad_rule_discards_a_good_config_change(make_curator):
+    curator = make_curator(RecordingTv())
+    old_style = curator.config.matte_style
+    with pytest.raises(ValueError):
+        await curator.update_settings(
+            config={"matte_style": "modern", "matte_color": "polar"}, rules={"palette": "chartreuse"}
+        )
+    assert curator.config.matte_style == old_style
+    assert make_curator(RecordingTv()).config.matte_style == old_style
+
+
+async def test_only_our_own_uploads_are_deleted(make_curator, monkeypatch):
+    monkeypatch.setattr("curator.manager.TV_KEEP", 1)
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    for work_id in ("wave", "skaters", "harbour"):
+        await curator.show(work_id)
+    assert tv.deleted
+    uploaded = [content_id for content_id, _, _ in tv.uploads]
+    assert all(content_id in uploaded for content_id in tv.deleted)
+
+
+async def test_a_disk_error_while_showing_is_reported_and_recorded(make_curator, monkeypatch):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+
+    async def broken(artwork, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(curator._source, "fetch_image", broken)
+    with pytest.raises(CuratorError):
+        await curator.show("harbour")
+    assert curator.state.last_error
+    assert curator.state.history == {}
+
+
+async def test_a_cleanup_failure_does_not_fail_the_change(make_curator, monkeypatch, tmp_path):
+    def broken(folder, keep, current):
+        raise OSError("cannot prune")
+
+    monkeypatch.setattr("curator.manager._prune_cache", broken)
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    assert curator.state.current == "harbour"
+    assert curator.state.last_error is None
+    assert make_curator(RecordingTv()).state.current == "harbour"
+
+
+async def test_simultaneous_changes_are_serialised(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    first, second = await asyncio.gather(curator.next(), curator.next())
+    assert len(tv.selected) == 2
+    assert curator.state.current in {first["id"], second["id"]}
+    assert set(curator.state.history) == {first["id"], second["id"]}
+    assert set(curator.state.uploads) == set(curator.state.history)
+
+
+@pytest.mark.parametrize("work_id", ["wave", "skaters", "snowfield", "harbour"])
+async def test_hiding_a_work_while_a_change_is_chosen_never_leaves_it_on_screen(make_curator, work_id):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await asyncio.gather(curator.next(), curator.hide(work_id))
+    assert curator.state.current not in curator.state.hidden
+
+
+async def test_a_queued_work_that_is_hidden_is_ignored(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.set_queued("harbour")
+    await curator.hide("harbour")
+    summary = await curator.next()
+    assert summary["id"] != "harbour"
+    assert curator.state.queued is None
+
+
+async def test_hiding_a_favourite_removes_it_from_favourites(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.set_favorite("harbour", True)
+    await curator.hide("harbour")
+    assert "harbour" not in curator.state.favorites
+    assert curator.tier("harbour") == "a"
+
+
+async def test_cache_pruning_keeps_the_work_on_screen(make_curator, monkeypatch, tmp_path):
+    monkeypatch.setattr("curator.manager.CACHE_KEEP", 1)
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.show("wave")
+    await curator.show("harbour")
+    assert (tmp_path / "data" / "catalog" / "images" / "harbour.jpg").exists()

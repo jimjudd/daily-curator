@@ -1,3 +1,5 @@
+# ABOUTME: Tests for turning a forecast entry into weather types.
+# ABOUTME: They cover the mapping from conditions and temperatures to weather types.
 import pytest
 
 from curator.forecast import weather_types

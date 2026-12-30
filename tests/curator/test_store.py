@@ -1,3 +1,5 @@
+# ABOUTME: Tests for the curator's config, state and settings persistence.
+# ABOUTME: They cover defaults, environment overrides, validation and JSON round trips.
 import pytest
 
 from curator.selection import Palette, Preference, Settings

@@ -129,6 +129,27 @@ In testing with Sonnet 4.6, a search cost 11 to 15 cents: about 5 cents for the 
 
 Rough monthly example with Sonnet 5: upload 20 images (~4c), daily Atmosphere for a month (~6-18c), batch-analyze 100 images (~20c). The weather APIs (NWS and Open-Meteo) are free with no key required.
 
+## Daily Curator
+
+Docent can change the art on your Frame by itself every day, using the rules of the [Frame of Mind](https://github.com/fjwillemsen/ha_frame_of_mind) Home Assistant integration: a public-domain painting from its catalogue, chosen for the season, the weather forecast and the occasion. A work is not repeated within 60 days by default (the `repeat_days` rule), unless every work the rules allow was shown more recently than that. It needs `DOCENT_TV_IP` and, for the weather, `CURATOR_LATITUDE` and `CURATOR_LONGITUDE`. Set `TZ` on the container so the daily change happens at your local time.
+
+Settings are saved in `curator_settings.json` and what has been shown in `curator_state.json`, both in the data directory (`/data` in Docker). Pictures the curator uploads appear in your gallery; it keeps the 8 newest on the TV and never deletes anything it did not upload. Changing `CURATOR_CATALOG_URL` needs a restart.
+
+| Request | What it does |
+|---|---|
+| `GET /api/curator/status` | The work on screen, why it was chosen, whether the rotation is paused, the last error |
+| `POST /api/curator/next` | Choose another work now, by the rules (or the one queued in advance) |
+| `POST /api/curator/show` `{"artwork_id": "..."}` | Show a work of your choice |
+| `GET /api/curator/candidates` | The works the next change would choose from, with their chances |
+| `GET /api/curator/catalog` | Every work in the catalogue |
+| `POST /api/curator/hide` `{"artwork_id": "..."}` | Leave a work out from now on |
+| `POST /api/curator/unhide` `{"artwork_id": "..."}` | Allow a hidden work again; leave out `artwork_id` to allow all of them |
+| `POST /api/curator/favorite` `{"artwork_id": "...", "favorite": true}` | Make a work more likely |
+| `POST /api/curator/rotation` `{"on": false}` | Pause or resume the daily change |
+| `GET` / `PUT /api/curator/settings` | Read or change the location, change time, matte and every selection rule |
+
+The settings have two parts, `config` (location, change time, matte, thresholds) and `rules` (seasons, weather, occasions, subjects, content, palette, selection and the repeat window). A `PUT` sends only what changes, for example `{"rules": {"seasons": {"winter": "always"}, "repeat_days": 30}}`.
+
 ## Atmosphere
 
 Click **Atmosphere** in the header. Docent reads your local weather via browser geolocation (or a city or zip code you type in, if the browser does not share a location) and the National Weather Service API (with Open-Meteo as fallback), matches it against your gallery's mood metadata, and presents three curated picks — each with a short curator's note. The top recommendation is marked "Curator's pick." Artwork titles link to Wikipedia so you can keep reading.

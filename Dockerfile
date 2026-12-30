@@ -15,6 +15,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY server.py index.html ./
+COPY curator/ curator/
 COPY assets/ assets/
 
 ENV DOCENT_DATA_DIR=/data

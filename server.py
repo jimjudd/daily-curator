@@ -34,6 +34,11 @@ from starlette.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from samsungtvws import SamsungTVWS
 from samsungtvws.exceptions import ConnectionFailure, ResponseError
+from curator.api import build_router as build_curator_router
+from curator.manager import Curator, CuratorError
+from curator.scheduler import Scheduler
+from curator.tv import TvError
+from curator.weather import fetch_forecast
 
 try:
     from dotenv import load_dotenv
@@ -668,8 +673,11 @@ async def lifespan(app: FastAPI):
     # page load.
     if TV_IP:
         asyncio.create_task(_startup_prefetch())
+    await _start_curator()
 
     yield
+
+    await _stop_curator()
 
 
 app = FastAPI(title="Docent", version=__version__, lifespan=lifespan)
@@ -4475,6 +4483,91 @@ async def atmosphere_geocode(body: dict):
                 return {"lat": r["latitude"], "lng": r["longitude"], "name": r["name"]}
 
         raise HTTPException(404, "Location not found")
+
+
+# --- Daily Curator: automatic daily art change (see curator/) ---
+
+class _CuratorTv:
+    """Puts the curator's pictures on the TV through Docent's own TV operations."""
+
+    async def upload(self, image: bytes, matte_id: str) -> str:
+        try:
+            content_id = await _tv_op(
+                lambda art: art.upload(image, matte=matte_id, file_type="jpg"),
+                attempts=1, timeout=120, fresh=True,
+            )
+        except ResponseError as e:
+            raise TvError(f"The TV refused this picture: {e}") from e
+        except Exception as e:
+            raise TvError(f"Cannot reach TV: {type(e).__name__}") from e
+        if not content_id:
+            raise TvError("The TV did not return an id for the picture")
+        _invalidate_art_cache()
+        return content_id
+
+    async def select(self, content_id: str) -> None:
+        try:
+            await select_art({"content_id": content_id})
+        except HTTPException as e:
+            raise TvError(str(e.detail)) from e
+
+    async def change_matte(self, content_id: str, matte_id: str) -> None:
+        try:
+            await _tv_op(lambda art: art.change_matte(content_id, matte_id))
+        except Exception as e:
+            raise TvError(f"Could not change the matte: {e}") from e
+
+    async def delete(self, content_ids: list[str]) -> None:
+        try:
+            await _tv_op(lambda art: art.delete_list(content_ids))
+        except Exception as e:
+            raise TvError(f"Could not delete from the TV: {e}") from e
+        for content_id in content_ids:
+            (THUMB_DIR / f"{content_id}.jpg").unlink(missing_ok=True)
+        _invalidate_art_cache()
+
+
+async def _curator_forecast(config):
+    return await fetch_forecast(
+        config.latitude, config.longitude, freezing_c=config.freezing_c, hot_c=config.hot_c
+    )
+
+
+_curator: Curator | None = None
+_scheduler: Scheduler | None = None
+_scheduler_task: asyncio.Task | None = None
+
+
+def _get_curator() -> Curator:
+    if _curator is None:
+        raise HTTPException(503, "Daily Curator is not running: set DOCENT_TV_IP and restart")
+    return _curator
+
+
+async def _start_curator() -> None:
+    global _curator, _scheduler, _scheduler_task
+    if not TV_IP:
+        return
+    _curator = Curator(data_dir=DATA_DIR, tv=_CuratorTv(), forecast=_curator_forecast, now=datetime.now)
+    try:
+        await _curator.refresh_catalog()
+    except CuratorError as e:
+        log.warning("Daily Curator: %s (it will try again at the next change)", e)
+    _scheduler = Scheduler(_curator.daily_change, change_time=_curator.change_time, now=datetime.now)
+    _scheduler_task = asyncio.create_task(_scheduler.run())
+    log.info("Daily Curator: daily change at %s", _curator.config.change_time)
+
+
+async def _stop_curator() -> None:
+    if _scheduler_task is not None:
+        _scheduler_task.cancel()
+        try:
+            await _scheduler_task
+        except asyncio.CancelledError:
+            pass
+
+
+app.include_router(build_curator_router(_get_curator, lambda: _scheduler))
 
 
 def main():

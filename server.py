@@ -4545,10 +4545,10 @@ def _get_curator() -> Curator:
     return _curator
 
 
-async def _load_curator_catalog() -> None:
+async def _load_curator_catalog(curator: Curator) -> None:
     # A curator problem must never stop Docent, so any failure is logged and swallowed.
     try:
-        await _curator.refresh_catalog()
+        await curator.refresh_catalog()
     except CuratorError as e:
         log.warning("Daily Curator: %s (it will try again at the next change)", e)
     except Exception:
@@ -4561,16 +4561,24 @@ async def _start_curator() -> None:
         return
     try:
         curator = Curator(data_dir=DATA_DIR, tv=_CuratorTv(), forecast=_curator_forecast, now=datetime.now)
-        scheduler = Scheduler(curator.daily_change, change_time=curator.change_time, now=datetime.now)
+        scheduler = Scheduler(
+            curator.daily_change,
+            change_time=curator.change_time,
+            now=datetime.now,
+            catch_up_due=curator.catch_up_due,
+            changed_since=curator.changed_since,
+        )
     except Exception:  # A curator problem must never stop Docent.
         log.exception("Daily Curator could not start; Docent will run without it")
         return
     _curator, _scheduler = curator, scheduler
     # Loaded in the background so a slow catalogue host cannot delay startup.
-    _background_tasks.add(task := asyncio.create_task(_load_curator_catalog()))
+    _background_tasks.add(task := asyncio.create_task(_load_curator_catalog(curator)))
     task.add_done_callback(_background_tasks.discard)
     _scheduler_task = asyncio.create_task(scheduler.run())
     log.info("Daily Curator: daily change at %s", curator.config.change_time)
+    if not curator.status()["location_set"]:
+        log.info("Daily Curator: no location set (CURATOR_LATITUDE and CURATOR_LONGITUDE), so the weather rules are off")
 
 
 async def _stop_curator() -> None:

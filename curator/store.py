@@ -49,7 +49,7 @@ class Config:
     longitude: float | None = None
     country: str | None = None  # ISO 3166 code; decides which occasions are on for a new install
     change_time: str = DEFAULT_CHANGE_TIME  # HH:MM, local time of the container
-    catalog_url: str = DEFAULT_CATALOG_URL  # read at start-up; restart to change
+    catalog_url: str = DEFAULT_CATALOG_URL  # set with CURATOR_CATALOG_URL only; read at start-up
     freezing_c: float = 0.0
     hot_c: float = 25.0
     matte_style: str = "none"
@@ -76,6 +76,8 @@ class Config:
         unknown = set(data) - known
         if unknown:
             raise ValueError(f"unknown config keys: {', '.join(sorted(unknown))}")
+        if "catalog_url" in data and data["catalog_url"] != base.catalog_url:
+            raise ValueError("catalog_url can only be set with CURATOR_CATALOG_URL")
         values = dataclasses.asdict(base) | dict(data)
         for name in ("latitude", "longitude", "freezing_c", "hot_c"):
             if values[name] is not None:
@@ -108,6 +110,7 @@ class State:
 
     current: str | None = None
     shown_on: str | None = None  # ISO date of the last change
+    shown_at: str | None = None  # ISO date and time of the last change
     manual: bool = False
     reason: str | None = None
     forecast: list[str] = field(default_factory=list)
@@ -204,7 +207,9 @@ class Store:
                 base = dataclasses.replace(base, change_time=DEFAULT_CHANGE_TIME)
             return base, defaults
         try:
-            config = Config.from_dict(raw.get("config") or {}, base=base)
+            # The environment decides the catalogue; whatever an older settings file saved is ignored.
+            saved = {key: value for key, value in (raw.get("config") or {}).items() if key != "catalog_url"}
+            config = Config.from_dict(saved, base=base)
             config.validate()
             rules = raw.get("rules")
             settings = settings_from_dict(rules) if rules is not None else defaults

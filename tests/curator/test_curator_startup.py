@@ -71,7 +71,7 @@ async def test_an_unexpected_catalogue_failure_is_logged(curator_env, monkeypatc
     try:
         await server._start_curator()
         monkeypatch.setattr(server._curator, "refresh_catalog", boom)
-        await server._load_curator_catalog()
+        await server._load_curator_catalog(server._curator)
         assert "the catalogue could not be loaded" in caplog.text
     finally:
         await server._stop_curator()
@@ -91,4 +91,49 @@ async def test_startup_does_not_wait_for_the_catalogue(curator_env, monkeypatch)
         assert server._scheduler_task is not None
     finally:
         release.set()
+        await server._stop_curator()
+
+
+async def test_startup_makes_a_missed_change_and_guards_retries(curator_env, monkeypatch):
+    monkeypatch.setenv("CURATOR_CHANGE_TIME", "00:00")  # always past, and nothing was shown today
+    changes = []
+
+    async def record_change(self):
+        changes.append(1)
+
+    from curator.manager import Curator
+
+    monkeypatch.setattr(Curator, "daily_change", record_change)
+    try:
+        await server._start_curator()
+        for _ in range(50):
+            if changes:
+                break
+            await asyncio.sleep(0.01)
+        assert changes == [1]
+        assert server._scheduler._changed_since == server._curator.changed_since
+    finally:
+        await server._stop_curator()
+
+
+async def test_startup_says_when_the_weather_rules_are_off(curator_env, caplog):
+    caplog.set_level(logging.INFO)
+    try:
+        await server._start_curator()
+        assert (
+            "Daily Curator: no location set (CURATOR_LATITUDE and CURATOR_LONGITUDE), so the weather rules are off"
+            in caplog.text
+        )
+    finally:
+        await server._stop_curator()
+
+
+async def test_startup_is_quiet_about_the_weather_when_a_location_is_set(curator_env, monkeypatch, caplog):
+    monkeypatch.setenv("CURATOR_LATITUDE", "52.37")
+    monkeypatch.setenv("CURATOR_LONGITUDE", "4.90")
+    caplog.set_level(logging.INFO)
+    try:
+        await server._start_curator()
+        assert "no location set" not in caplog.text
+    finally:
         await server._stop_curator()

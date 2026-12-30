@@ -175,8 +175,8 @@ class Curator:
         """Choose a work by the rules (or the one queued in advance), show it and return it."""
         if not self.works:
             await self.refresh_catalog()
+        forecast = await self._forecast()  # before the lock, so a slow weather service blocks nobody
         async with self._lock:
-            forecast = await self._forecast()
             queued = self.state.queued
             if queued in self.works and queued not in self.state.hidden:
                 artwork, reason = self.works[queued], "chosen in advance"
@@ -227,6 +227,7 @@ class Curator:
         today = self._now().date().isoformat()
         self.state.current = artwork_id
         self.state.shown_on = today
+        self.state.shown_at = self._now().isoformat()
         self.state.manual = manual
         self.state.reason = "chosen by hand" if manual else reason
         # Keep the history in the order works were shown, so works shown on the same day stay in order.
@@ -239,12 +240,24 @@ class Curator:
         self.state.last_error = None
         self._save_state()
 
+    def changed_since(self, moment: dt.datetime) -> bool:
+        """True when a work was shown after ``moment``."""
+        return self.state.shown_at is not None and dt.datetime.fromisoformat(self.state.shown_at) > moment
+
+    def catch_up_due(self) -> bool:
+        """True when the rotation is on, today's change time has passed and nothing was shown today."""
+        now = self._now()
+        if not self.state.rotation or now.time() < self.change_time():
+            return False
+        return self.state.shown_at is None or dt.datetime.fromisoformat(self.state.shown_at).date() != now.date()
+
     def _matte(self, artwork: Artwork) -> str:
         return matte_id(self.config.matte_style, self.config.matte_color, artwork.data.get("colors"))
 
     async def _display(self, artwork: Artwork) -> None:
         matte = self._matte(artwork)
         content_id = self.state.uploads.get(artwork.id)
+        old: tuple[str, str | None] | None = None
         if content_id:
             try:
                 # The matte first: the TV redraws the frame only when the work is selected (again).
@@ -256,16 +269,27 @@ class Curator:
                 return
             except TvError as err:
                 # Most likely gone from the TV, so upload it again. If the TV is only unreachable the
-                # upload fails too and the old copy stays on the TV until it is deleted by hand.
+                # upload fails too, and the record is restored so the old copy is not forgotten.
                 log.info("Could not show the TV's copy of %s (%s); uploading it again", artwork.id, err)
-                self.state.uploads.pop(artwork.id, None)
-                self.state.mattes.pop(artwork.id, None)
-        path = await self._source.fetch_image(artwork, self._cache / "images")
-        image = await asyncio.to_thread(path.read_bytes)
-        new_id = await self._tv.upload(image, matte)
+                old = (self.state.uploads.pop(artwork.id), self.state.mattes.pop(artwork.id, None))
+        try:
+            path = await self._source.fetch_image(artwork, self._cache / "images")
+            image = await asyncio.to_thread(path.read_bytes)
+            new_id = await self._tv.upload(image, matte)
+        except BaseException:
+            if old:
+                self.state.uploads[artwork.id] = old[0]
+                if old[1] is not None:
+                    self.state.mattes[artwork.id] = old[1]
+            raise
         self.state.uploads[artwork.id] = new_id
         self.state.mattes[artwork.id] = matte
         self._save_state()
+        if old:
+            try:
+                await self._tv.delete([old[0]])
+            except TvError as err:
+                log.debug("Could not delete the old copy %s of %s from the TV: %s", old[0], artwork.id, err)
         await self._tv.select(new_id)
         try:
             await self._tidy(keep=artwork)
@@ -278,12 +302,15 @@ class Curator:
             old_id = next(iter(self.state.uploads))
             if old_id == keep.id:
                 break
-            content_id = self.state.uploads.pop(old_id)
-            self.state.mattes.pop(old_id, None)
+            content_id = self.state.uploads[old_id]
             try:
                 await self._tv.delete([content_id])
             except TvError as err:
+                # Keep the record, so the next tidy tries this copy again.
                 log.warning("Could not delete %s from the TV: %s", content_id, err)
+                break
+            self.state.uploads.pop(old_id)
+            self.state.mattes.pop(old_id, None)
         await asyncio.to_thread(_prune_cache, self._cache / "images", CACHE_KEEP, keep.file)
 
     # ----- hiding, queueing, pausing --------------------------------------------
@@ -303,7 +330,12 @@ class Curator:
             self._save_state()
             on_screen = self.state.current == artwork_id
         if on_screen:
-            await self.next()
+            try:
+                await self.next()
+            except CuratorError as err:
+                # The hide itself worked; the failure to move on is reported through the status.
+                self.state.last_error = str(err)
+                self._save_state()
 
     async def unhide(self, artwork_id: str | None = None) -> None:
         """Allow one hidden work again, or all of them."""
@@ -337,7 +369,7 @@ class Curator:
     ) -> dict[str, Any]:
         """Apply changes to the config and the rules together, or none of them (``ValueError``).
 
-        ``catalog_url`` changes apply after a restart.
+        ``catalog_url`` cannot be changed here; it comes from ``CURATOR_CATALOG_URL``.
         """
         new_config = Config.from_dict(config or {}, base=self.config)
         new_config.validate()
@@ -358,6 +390,7 @@ class Curator:
     # ----- status -----------------------------------------------------------------
 
     def status(self) -> dict[str, Any]:
+        location_set = self.config.latitude is not None and self.config.longitude is not None
         current = self.works.get(self.state.current) if self.state.current else None
         return {
             "current": self._summary(current) if current else None,
@@ -372,6 +405,8 @@ class Curator:
             "last_error": self.state.last_error,
             "catalogue_size": len(self.works),
             "change_time": self.config.change_time,
+            "location_set": location_set,
+            "weather_active": self.settings.weather_mode and location_set,
         }
 
     # ----- helpers -----------------------------------------------------------------

@@ -3,7 +3,7 @@
 import pytest
 
 from curator.selection import Palette, Preference, Settings
-from curator.store import DEFAULT_CHANGE_TIME, Config, State, Store, settings_from_dict
+from curator.store import DEFAULT_CATALOG_URL, DEFAULT_CHANGE_TIME, Config, State, Store, settings_from_dict
 
 
 def test_a_new_install_gets_its_countrys_occasions(tmp_path, monkeypatch):
@@ -152,3 +152,26 @@ async def test_nothing_is_persisted_when_a_setting_has_the_wrong_type(make_curat
     with pytest.raises(ValueError):
         await curator.update_settings(rules={"repeat_days": "abc"})
     assert not (tmp_path / "data" / "curator_settings.json").exists()
+
+
+def test_config_rejects_a_different_catalog_url_but_allows_an_unchanged_one():
+    base = Config(catalog_url="https://catalog.example/a")
+    with pytest.raises(ValueError, match="CURATOR_CATALOG_URL"):
+        Config.from_dict({"catalog_url": "https://catalog.example/b"}, base=base)
+    assert Config.from_dict({"catalog_url": base.catalog_url}, base=base).catalog_url == base.catalog_url
+
+
+def test_the_environment_catalog_url_wins_over_a_saved_one(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.save_settings(Config(catalog_url="https://catalog.example/saved", change_time="06:15"), Settings())
+    monkeypatch.setenv("CURATOR_CATALOG_URL", "https://catalog.example/env")
+    config, _ = store.load_settings()
+    assert config.catalog_url == "https://catalog.example/env"
+    assert config.change_time == "06:15"  # the rest of the saved config still applies
+
+
+def test_a_stale_saved_catalog_url_is_replaced_by_the_default(tmp_path):
+    store = Store(tmp_path)
+    store.save_settings(Config(catalog_url="https://catalog.example/stale"), Settings())
+    config, _ = store.load_settings()
+    assert config.catalog_url == DEFAULT_CATALOG_URL

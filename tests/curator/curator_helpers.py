@@ -58,6 +58,8 @@ class RecordingTv:
         self.mattes: list[tuple[str, str]] = []
         self.deleted: list[str] = []
         self.fail = False
+        self.fail_select_once = False  # opt-in: the next select raises TvError, then selects work again
+        self.fail_delete = False  # opt-in: delete raises TvError while this is set
 
     def _check(self) -> None:
         if self.fail:
@@ -73,6 +75,11 @@ class RecordingTv:
 
     async def select(self, content_id: str) -> None:
         self._check()
+        if self.fail_select_once:
+            from curator.tv import TvError
+
+            self.fail_select_once = False
+            raise TvError("The TV did not answer the select")
         self.selected.append(content_id)
 
     async def change_matte(self, content_id: str, matte_id: str) -> None:
@@ -81,4 +88,8 @@ class RecordingTv:
 
     async def delete(self, content_ids: list[str]) -> None:
         self._check()
+        if self.fail_delete:
+            from curator.tv import TvError
+
+            raise TvError("The TV refused the delete")
         self.deleted.extend(content_ids)

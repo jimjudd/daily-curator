@@ -407,3 +407,156 @@ async def test_a_successful_daily_change_clears_the_error(make_curator):
     curator.state.last_error = "earlier trouble"
     await curator.daily_change()
     assert curator.status()["last_error"] is None
+
+
+async def test_an_unreachable_tv_keeps_the_record_of_an_upload_it_already_has(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    uploads, mattes = dict(curator.state.uploads), dict(curator.state.mattes)
+    tv.fail = True
+    with pytest.raises(CuratorError):
+        await curator.show("harbour")
+    assert curator.state.uploads == uploads == {"harbour": "MY_F0001"}
+    assert curator.state.mattes == mattes
+    assert tv.deleted == []
+
+
+async def test_an_upload_the_tv_no_longer_selects_is_replaced_and_the_old_copy_deleted(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    tv.fail_select_once = True
+    await curator.show("harbour")
+    assert curator.state.uploads == {"harbour": "MY_F0002"}
+    assert tv.deleted == ["MY_F0001"]
+    assert tv.selected[-1] == "MY_F0002"
+
+
+async def test_a_failed_delete_of_the_old_copy_does_not_fail_the_change(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    tv.fail_select_once = True
+    tv.fail_delete = True
+    await curator.show("harbour")
+    assert curator.state.uploads == {"harbour": "MY_F0002"}
+    assert curator.state.last_error is None
+
+
+async def test_a_change_records_when_it_was_shown(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    before = NOW - dt.timedelta(minutes=1)
+    assert curator.state.shown_at is None
+    assert curator.changed_since(before) is False
+    await curator.show("harbour")
+    assert curator.state.shown_at == NOW.isoformat()
+    assert curator.changed_since(before) is True
+    assert curator.changed_since(NOW) is False
+    assert curator.changed_since(NOW + dt.timedelta(minutes=1)) is False
+
+
+async def test_a_change_is_not_due_before_the_change_time(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.update_settings(config={"change_time": "08:00"})
+    assert curator.catch_up_due() is False
+
+
+async def test_a_change_is_due_after_the_change_time_when_nothing_was_shown_today(make_curator):
+    curator = make_curator(RecordingTv())
+    assert curator.catch_up_due() is True
+    curator.state.shown_at = (NOW - dt.timedelta(days=1)).isoformat()
+    assert curator.catch_up_due() is True
+
+
+async def test_a_change_is_not_due_when_one_was_shown_today(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    assert curator.catch_up_due() is False
+
+
+async def test_a_change_is_not_due_while_the_rotation_is_paused(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.set_rotation(False)
+    assert curator.catch_up_due() is False
+
+
+async def test_a_failed_delete_keeps_the_record_so_the_next_tidy_retries(make_curator, monkeypatch):
+    monkeypatch.setattr("curator.manager.TV_KEEP", 2)
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    await curator.show("wave")
+    await curator.show("skaters")
+    tv.fail_delete = True
+    await curator.show("harbour")
+    assert list(curator.state.uploads) == ["wave", "skaters", "harbour"]
+    assert tv.deleted == []
+    tv.fail_delete = False
+    await curator.show("poppies")
+    assert tv.deleted == ["MY_F0001", "MY_F0002"]
+    assert list(curator.state.uploads) == ["harbour", "poppies"]
+
+
+async def test_a_slow_forecast_does_not_block_other_requests(make_curator):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_forecast(config):
+        started.set()
+        await release.wait()
+        return {}
+
+    curator = make_curator(RecordingTv(), forecast=slow_forecast)
+    await curator.refresh_catalog()
+    await curator.update_settings(config={"latitude": 52.37, "longitude": 4.90})
+    task = asyncio.create_task(curator.next())
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(curator.hide("bathers"), 1)
+    finally:
+        release.set()
+        await task
+    assert "bathers" in curator.state.hidden
+
+
+async def test_hiding_the_work_on_screen_succeeds_when_the_next_one_cannot_be_shown(make_curator):
+    tv = RecordingTv()
+    curator = make_curator(tv)
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    tv.fail = True
+    await curator.hide("harbour")
+    assert "harbour" in curator.state.hidden
+    assert curator.state.last_error
+
+
+async def test_hiding_the_work_on_screen_records_that_no_other_work_is_allowed(make_curator):
+    curator = make_curator(RecordingTv())
+    await curator.refresh_catalog()
+    await curator.show("harbour")
+    for work_id in curator.works:
+        if work_id != "harbour":
+            await curator.hide(work_id)
+    assert curator.state.last_error is None
+    await curator.hide("harbour")
+    assert curator.state.last_error == "No artwork is allowed by the current settings"
+
+
+async def test_the_status_tells_whether_the_weather_rules_can_work(make_curator):
+    curator = make_curator(RecordingTv())
+    status = curator.status()
+    assert status["location_set"] is False
+    assert status["weather_active"] is False
+    await curator.update_settings(config={"latitude": 52.37, "longitude": 4.90})
+    status = curator.status()
+    assert status["location_set"] is True
+    assert status["weather_active"] is True
+    await curator.update_settings(rules={"weather_mode": False})
+    status = curator.status()
+    assert status["location_set"] is True
+    assert status["weather_active"] is False

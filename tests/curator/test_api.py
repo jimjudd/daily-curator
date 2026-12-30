@@ -134,3 +134,35 @@ async def test_changing_settings_reschedules(make_curator):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         await client.put("/api/curator/settings", json={"config": {"change_time": "06:15"}})
     assert scheduler._wake.is_set()
+
+
+async def test_a_different_catalog_url_is_a_422_and_an_unchanged_one_is_accepted(api):
+    client, _, _ = api
+    different = await client.put("/api/curator/settings", json={"config": {"catalog_url": "https://elsewhere.example"}})
+    assert different.status_code == 422
+    assert "CURATOR_CATALOG_URL" in different.json()["detail"]
+    config = (await client.get("/api/curator/settings")).json()["config"]
+    assert (await client.put("/api/curator/settings", json={"config": config})).status_code == 200
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, 0, None])
+async def test_favorite_must_be_a_real_boolean(api, value):
+    client, _, curator = api
+    response = await client.post("/api/curator/favorite", json={"artwork_id": "harbour", "favorite": value})
+    assert response.status_code == 400
+    assert "favorite" in response.json()["detail"]
+    assert curator.tier("harbour") == "a"
+
+
+async def test_favorite_without_the_flag_is_a_400(api):
+    client, _, _ = api
+    assert (await client.post("/api/curator/favorite", json={"artwork_id": "harbour"})).status_code == 400
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+async def test_rotation_must_be_a_real_boolean(api, value):
+    client, _, curator = api
+    response = await client.post("/api/curator/rotation", json={"on": value})
+    assert response.status_code == 400
+    assert "on" in response.json()["detail"]
+    assert curator.state.rotation is True

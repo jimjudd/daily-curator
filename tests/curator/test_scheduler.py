@@ -162,3 +162,73 @@ async def test_a_reschedule_still_interrupts_a_chunked_wait(monkeypatch):
     await asyncio.sleep(0.1)
     scheduler.reschedule()
     assert await asyncio.wait_for(waiting, 1) is False
+
+
+async def test_a_retry_is_skipped_when_something_changed_since_the_change_started():
+    started = dt.datetime(2027, 1, 15, 7, 0)
+    asked = []
+    calls = []
+
+    async def change():
+        calls.append(1)
+        raise CuratorError("TV off")
+
+    def changed_since(moment):
+        asked.append(moment)
+        return True
+
+    scheduler = Scheduler(
+        change, change_time=lambda: dt.time(7, 0), now=lambda: started, attempts=4, retry_delay=0, changed_since=changed_since
+    )
+    await scheduler.change_now()
+    assert len(calls) == 1
+    assert asked == [started]
+
+
+async def test_a_retry_goes_ahead_when_nothing_changed_since_the_change_started():
+    started = dt.datetime(2027, 1, 15, 7, 0)
+    asked = []
+    calls = []
+
+    async def change():
+        calls.append(1)
+        raise CuratorError("TV off")
+
+    def changed_since(moment):
+        asked.append(moment)
+        return False
+
+    scheduler = Scheduler(
+        change, change_time=lambda: dt.time(7, 0), now=lambda: started, attempts=3, retry_delay=0, changed_since=changed_since
+    )
+    await scheduler.change_now()
+    assert len(calls) == 3
+    assert asked == [started, started]  # asked before each retry, not before the first attempt
+
+
+async def test_the_missed_change_is_made_once_at_start_and_then_the_scheduler_waits():
+    clock = dt.datetime(2027, 1, 15, 9, 0)  # after the change time
+    calls = []
+
+    async def change():
+        calls.append(1)
+
+    scheduler = Scheduler(change, change_time=lambda: dt.time(7, 0), now=lambda: clock, catch_up_due=lambda: True)
+    task = asyncio.create_task(scheduler.run())
+    await asyncio.sleep(0.2)
+    task.cancel()
+    assert len(calls) == 1
+
+
+async def test_no_catch_up_is_made_when_none_is_due():
+    clock = dt.datetime(2027, 1, 15, 9, 0)
+    calls = []
+
+    async def change():
+        calls.append(1)
+
+    scheduler = Scheduler(change, change_time=lambda: dt.time(7, 0), now=lambda: clock, catch_up_due=lambda: False)
+    task = asyncio.create_task(scheduler.run())
+    await asyncio.sleep(0.2)
+    task.cancel()
+    assert calls == []

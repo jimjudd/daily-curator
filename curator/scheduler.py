@@ -33,6 +33,8 @@ class Scheduler:
         attempts: int = DEFAULT_ATTEMPTS,
         retry_delay: float = DEFAULT_RETRY_DELAY,
         error_delay: float = DEFAULT_ERROR_DELAY,
+        changed_since: Callable[[dt.datetime], bool] | None = None,
+        catch_up_due: Callable[[], bool] | None = None,
     ) -> None:
         self._change = change
         self._change_time = change_time
@@ -40,6 +42,8 @@ class Scheduler:
         self._attempts = attempts
         self._retry_delay = retry_delay
         self._error_delay = error_delay
+        self._changed_since = changed_since
+        self._catch_up_due = catch_up_due
         self._wake = asyncio.Event()
 
     def reschedule(self) -> None:
@@ -47,6 +51,9 @@ class Scheduler:
         self._wake.set()
 
     async def run(self) -> None:
+        if self._catch_up_due is not None and self._catch_up_due():
+            log.info("The change time passed without a change today; changing now")
+            await self.change_now()
         while True:
             try:
                 due = next_run(self._now(), self._change_time())
@@ -79,7 +86,11 @@ class Scheduler:
 
     async def change_now(self) -> None:
         """Run the change, trying again after a delay when it fails. Never raises."""
+        started = self._now()
         for attempt in range(1, self._attempts + 1):
+            if attempt > 1 and self._changed_since is not None and self._changed_since(started):
+                log.info("Something else changed the art since this change started; not trying again")
+                return
             try:
                 await self._change()
                 return

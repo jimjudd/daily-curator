@@ -18,6 +18,13 @@ def _required(body: dict, key: str) -> Any:
     return value
 
 
+def _required_bool(body: dict, key: str) -> bool:
+    value = _required(body, key)
+    if not isinstance(value, bool):
+        raise HTTPException(400, f"{key} must be true or false")
+    return value
+
+
 def build_router(
     get_curator: Callable[[], Curator], get_scheduler: Callable[[], Scheduler | None]
 ) -> APIRouter:
@@ -71,13 +78,13 @@ def build_router(
     async def favorite(body: dict):
         artwork_id = _required(body, "artwork_id")
         curator = get_curator()
-        await run(curator.set_favorite(artwork_id, bool(_required(body, "favorite"))))
+        await run(curator.set_favorite(artwork_id, _required_bool(body, "favorite")))
         return curator.status()
 
     @router.post("/rotation")
     async def rotation(body: dict):
         curator = get_curator()
-        await run(curator.set_rotation(bool(_required(body, "on"))))
+        await run(curator.set_rotation(_required_bool(body, "on")))
         return curator.status()
 
     @router.get("/settings")

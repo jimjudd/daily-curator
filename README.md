@@ -64,8 +64,8 @@ All steps are skippable — you can configure them later in Settings. The script
 
 ```bash
 # Clone and enter the project
-git clone https://github.com/danmunz/docent.git
-cd docent
+git clone https://github.com/jimjudd/daily-curator.git
+cd daily-curator
 
 # Configure your TV's IP address
 cp .env.example .env
@@ -258,12 +258,12 @@ Data files are auto-created on first run and git-ignored: `.tv-token`, `ai_confi
 
 ## Docker
 
-Docker is the easiest way to run Docent on Linux, Unraid, Synology, or any home server.
+Docker is the easiest way to run Daily Curator on Linux, Unraid, Synology, or any home server.
 
 **Quick start** (pre-built image, single copy-paste command):
 
 ```bash
-docker run -d --network host -e DOCENT_TV_IP=192.168.1.XXX -v docent-data:/data --name docent ghcr.io/danmunz/docent:latest
+docker run -d --network host -e DOCENT_TV_IP=192.168.1.XXX -e TZ=America/New_York -v daily-curator-data:/data --name daily-curator ghcr.io/jimjudd/daily-curator:latest
 ```
 
 Open **http://localhost:8000** in your browser. Replace `192.168.1.XXX` with your Frame TV's IP address.
@@ -271,16 +271,16 @@ Open **http://localhost:8000** in your browser. Replace `192.168.1.XXX` with you
 **Docker Compose** (if you prefer; the compose file uses the published image, or uncomment `build: .` to build from source):
 
 ```bash
-git clone https://github.com/danmunz/docent.git
-cd docent
+git clone https://github.com/jimjudd/daily-curator.git
+cd daily-curator
 cp .env.example .env
-# Edit .env and set DOCENT_TV_IP
+# Edit .env and set DOCENT_TV_IP (and the CURATOR_* location settings)
 docker compose up -d
 ```
 
-`--network host` is recommended so the server can reach your TV on the local network. It also makes Docent reachable on port 8000 from your whole network, so read [Security](#security) before you forward that port anywhere. Data (artwork metadata, caches, TV token) persists in the `docent-data` volume.
+`--network host` is recommended so the server can reach your TV on the local network. It also makes the app reachable on port 8000 from your whole network, so read [Security](#security) before you forward that port anywhere. Data (artwork metadata, caches, TV token) persists in the `/data` volume (`daily-curator-data` in the command above, `/volume1/docker/daily-curator` in the compose file; change that path if you are not on a Synology).
 
-**Upgrading:** `latest` follows the newest release, so `docker pull ghcr.io/danmunz/docent:latest` and recreating the container moves you to it. Your data volume carries over. To stay on a version, use its tag, for example `ghcr.io/danmunz/docent:1.5.2`. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+**Upgrading:** every push to `main` publishes a new `latest` image (linux/amd64 only), so `docker pull ghcr.io/jimjudd/daily-curator:latest` and recreating the container moves you to it. Your data volume carries over. See [CHANGELOG.md](CHANGELOG.md) for what changed in Docent upstream.
 
 The image includes a `HEALTHCHECK` that polls `/health` every 30 seconds. Container orchestrators (Docker, Portainer, Unraid) will automatically mark the container unhealthy if data files are corrupt or the data directory is unwritable.
 

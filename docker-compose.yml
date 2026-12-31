@@ -1,16 +1,15 @@
 services:
-  docent:
-    image: ghcr.io/danmunz/docent:latest
+  daily-curator:
+    image: ghcr.io/jimjudd/daily-curator:latest
     # build: .  # build from this checkout instead of pulling the published image
+    container_name: daily-curator
     network_mode: host  # required for TV WebSocket discovery on LAN
     volumes:
-      - docent-data:/data
+      - /volume1/docker/daily-curator:/data
     environment:
       - DOCENT_TV_IP=${DOCENT_TV_IP:?Set DOCENT_TV_IP in .env or shell}
+      - TZ=${TZ:-America/New_York}  # CURATOR_CHANGE_TIME is read in this time zone
     env_file:
       - path: .env
         required: false
     restart: unless-stopped
-
-volumes:
-  docent-data:

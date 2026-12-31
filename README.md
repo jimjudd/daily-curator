@@ -5,7 +5,6 @@ Send any image to your Samsung Frame TV with one click.
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Docker](https://img.shields.io/badge/docker-supported-blue?logo=docker)
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-☕-6f888d?style=flat-square)](https://buymeacoffee.com/danmunz)
 
 ### What people are saying about Docent
 
